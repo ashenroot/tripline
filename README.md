@@ -8,25 +8,11 @@ Inspired by the old WUDS project (wireless MAC-based intruder alerts), rebuilt f
 
 It detects "something new is nearby." It does not identify people.
 
-**Contents:** [Status](#status) · [How it works](#how-it-works) · [Install](#install-raspberry-pi-os-debian-ubuntu) · [Updating](#updating) · [First days](#first-days-a-checklist) · [Using the web interface](#using-the-web-interface) · [Reading a device](#reading-a-device) · [Modes and alerts](#modes-and-alerts) · [Configuration reference](#configuration-reference) · [Vehicle detection](#vehicle-detection-rtl-sdr) · [Entities](#entities-and-link-suggestions) · [Known-device sources](#known-device-sources) · [Troubleshooting](#troubleshooting) · [CLI](#cli) · [Privacy](#privacy-and-legal)
+**Contents:** · [How it works](#how-it-works) · [Install](#install-raspberry-pi-os-debian-ubuntu) · [Updating](#updating) · [First days](#first-days-a-checklist) · [Using the web interface](#using-the-web-interface) · [Reading a device](#reading-a-device) · [Modes and alerts](#modes-and-alerts) · [Configuration reference](#configuration-reference) · [Vehicle detection](#vehicle-detection-rtl-sdr) · [Entities](#entities-and-link-suggestions) · [Known-device sources](#known-device-sources) · [Troubleshooting](#troubleshooting) · [CLI](#cli) · [Privacy](#privacy-and-legal)
 
-## Status
 
-Early. The logic is covered by automated tests that run against mock Kismet, UniFi and
-webhook servers. A pilot install on a Raspberry Pi has confirmed the following against a real
-Kismet: the connection and both data sources (Wi-Fi monitor adapter and Bluetooth), signal
-strength, associated BSSIDs (`dot11.device.last_bssid`), probed SSIDs, and the Bluetooth
-fields listed under [Reading a device](#reading-a-device).
-
-Still unverified on real hardware:
-
-- UniFi client-list field names across Network versions (the `unifi` known-device source).
-- The `rtl_433` JSON fields and dual-band hopping (vehicle detection).
-- The advertisement bytes format (`scan_data_bytes`) behind the Bluetooth manufacturer lines.
-- The installer's suid-root debconf answer for Kismet.
-
-Run `watcher.py doctor` first on real hardware. Reports and fixes from real hardware are
-the most useful contribution right now.
+<img width="895" height="803" alt="tripwire" src="https://github.com/user-attachments/assets/75a6764d-249a-4d86-89ee-d8733d0d9169" />
+---
 
 ## How it works
 
