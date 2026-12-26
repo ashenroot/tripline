@@ -100,10 +100,10 @@ Basic auth over plain HTTP is unencrypted, so keep a LAN-facing UI on a network 
    suid-root helpers, and put the user that runs it in the `kismet` group.
 2. Create `~/.kismet/kismet_httpd.conf` for that user with `httpd_username` and `httpd_password`.
 3. `sudo cp examples/kismet_site.conf /etc/kismet/` and set your Wi-Fi interface (`iw dev`).
-4. Copy `watcher.py web.py known_sync.py identity.py insight.py tpms.py dashboard.html` and `sources/` to `/opt/tripline`,
+4. Copy `watcher.py web.py known_sync.py identity.py insight.py tpms.py ha.py dashboard.html` and `sources/` to `/opt/tripline`,
    copy `config.example.ini` to `/etc/tripline/config.ini` and edit it.
 5. Copy `systemd/*.service` to `/etc/systemd/system/`, set `User=`, then
-   `sudo systemctl enable --now kismet tripline-watcher tripline-web` (add `tripline-tpms` if you use an SDR).
+   `sudo systemctl enable --now kismet tripline-watcher tripline-web` (add `tripline-tpms` if you use an SDR, `tripline-ha` for Home Assistant sensors).
 
 ## Updating
 
@@ -447,6 +447,29 @@ terminal or a log file and do not touch the database.
   using the RTL-SDR. It measures energy only and records no audio. The SDR serves one program at a time,
   so stop `tripline-tpms` while it runs; the instructions are at the top of the file.
 
+## Home Assistant sensors (YoLink and others)
+
+`ha.py` reads sensors from Home Assistant, so anything it exposes (YoLink, Zigbee, Z-Wave, cameras' motion entities)
+becomes a Tripline input. Home Assistant stays a source: if it stops answering, its sensors read as unknown and
+the **Sensors** indicator turns red; Wi-Fi, Bluetooth and SDR detection carry on.
+
+1. In Home Assistant, open your profile, Security, and create a long-lived access token.
+2. In `config.ini` set `[homeassistant]` `url` (for example `http://homeassistant.local:8123`) and `token`.
+   The token can read your whole home, so keep the file private (the installer makes it readable by the service user only).
+3. Run `python3 ha.py discover yolink` to list entity IDs, then put the ones you want, or patterns such as
+   `binary_sensor.yolink_*`, in `entities`. Only listed entities are read or stored.
+4. `sudo systemctl enable --now tripline-ha` (the installer does this when `url` is set).
+
+| Sensor class | Alert |
+|---|---|
+| leak, smoke, gas, carbon monoxide | immediately, in every mode, guest window included (smoke, gas and CO at urgent priority) |
+| door, window, garage, motion, occupancy, vibration | in away mode only, outside a guest window; repeats for one sensor are held back for 5 minutes |
+| temperature sensors named in `freeze_entities` | once at or below `freeze_f` (degrees F, converted from C); re-arms 3 degrees above |
+| any listed sensor unavailable for `offline_minutes` | once, so a dead battery is not read as a quiet house |
+
+`GET /api/sensors` returns the current states and the last 50 changes. Numeric readings (temperature) are kept as
+the latest value only; open/closed and on/off changes are logged for `retention_days`.
+
 ## Entities and link suggestions
 
 Randomized addresses mean one person shows up as many unrelated records. Tripline keeps
@@ -568,7 +591,7 @@ Kismet record and probed names are shown to anyone who can sign in.
 | `known add MAC [label]`, `known del MAC`, `known list` | Manage known devices. |
 | `reset [--everything] [--yes]` | Wipes discovered data and restarts learning. `--everything` also clears My networks and names. |
 
-`known_sync.py once` runs the known-device sources once; `tpms.py run` runs the vehicle decoder.
+`known_sync.py once` runs the known-device sources once; `tpms.py run` runs the vehicle decoder; `ha.py run` polls Home Assistant and `ha.py discover [text]` lists its entities.
 
 ## Contributing
 

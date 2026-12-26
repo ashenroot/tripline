@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Home Assistant input: reads sensors (YoLink and anything else HA exposes) into Tripline.
+
+    ha.py run         poll Home Assistant and record the entities listed in [homeassistant]
+    ha.py discover    list the entities Home Assistant offers, to choose what to put in config.ini
+
+Home Assistant is a source, not a dependency: if it stops answering, its sensors show as
+unknown and the Sensors indicator turns red. Tripline's own detection keeps working.
+
+Alerts
+  always    leak, smoke, gas and carbon-monoxide sensors alert in every mode, guest window included
+  away      door, window, garage, motion and occupancy sensors alert in away mode only
+  freeze    temperature sensors named in freeze_entities alert at or below freeze_f
+  offline   a sensor unknown for offline_minutes alerts once, so silence is not mistaken for calm
+Entities that are not listed under [homeassistant] entities are never read or stored.
+"""
+import argparse
+import fnmatch
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+
+import watcher
+from watcher import log, meta_get, meta_set, notify
+
+UNKNOWN = ("", "unavailable", "unknown", "none")
+ALWAYS = ("moisture", "smoke", "gas", "carbon_monoxide", "safety")
+AWAY = ("door", "window", "garage_door", "opening", "motion", "occupancy", "vibration")
+URGENT = ("smoke", "gas", "carbon_monoxide")
+WORDS = {"moisture": "Water leak", "smoke": "Smoke", "gas": "Gas", "carbon_monoxide": "Carbon monoxide",
+         "safety": "Safety alarm", "door": "Door open", "window": "Window open", "garage_door": "Garage door open",
+         "opening": "Opening open", "motion": "Motion", "occupancy": "Occupancy", "vibration": "Vibration"}
+MAX_BODY = 8_000_000
+AWAY_COOLDOWN = 300  # seconds between repeat away alerts for one sensor
+
+
+def csv(text):
+    return [x.strip().lower() for x in (text or "").split(",") if x.strip()]
+
+
+def settings(cfg):
+    g = lambda k, d="": cfg.get("homeassistant", k, fallback=d).strip()
+    freeze = g("freeze_f")
+    try:
+        freeze = float(freeze) if freeze else None
+    except ValueError:
+        freeze = None
+    return {"url": g("url").rstrip("/"), "token": g("token"), "entities": csv(g("entities")),
+            "poll": max(5, cfg.getint("homeassistant", "poll_seconds", fallback=15)),
+            "offline": max(1, cfg.getint("homeassistant", "offline_minutes", fallback=60)) * 60,
+            "always": tuple(csv(g("always_classes")) or ALWAYS),
+            "away": tuple(csv(g("away_classes")) or AWAY),
+            "freeze_f": freeze, "freeze_entities": csv(g("freeze_entities"))}
+
+
+def api_get(st, path):
+    """GET a Home Assistant REST path and return the decoded JSON. Raises with a short reason."""
+    if not st["url"].startswith(("http://", "https://")):
+        raise ValueError("[homeassistant] url must start with http:// or https://")
+    if not st["token"]:
+        raise ValueError("[homeassistant] token is empty")
+    req = urllib.request.Request(st["url"] + path, headers={"Authorization": "Bearer " + st["token"]})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            body = r.read(MAX_BODY + 1)
+    except urllib.error.HTTPError as exc:
+        hint = " (check the token)" if exc.code == 401 else ""
+        raise RuntimeError(f"HTTP {exc.code}{hint}") from None
+    except urllib.error.URLError as exc:
+        raise RuntimeError(str(exc.reason)[:120]) from None
+    if len(body) > MAX_BODY:
+        raise RuntimeError("response too large")
+    data = json.loads(body)
+    if not isinstance(data, list):
+        raise RuntimeError("unexpected response")
+    return data
+
+
+def selected(states, patterns):
+    """The entries of a /api/states list whose entity_id matches one of the allowlist patterns."""
+    out = []
+    for s in states:
+        eid = str(s.get("entity_id", "")).lower()
+        if eid and any(fnmatch.fnmatchcase(eid, p) for p in patterns):
+            out.append(s)
+    return out
+
+
+def norm_state(value):
+    v = str(value if value is not None else "").strip().lower()
+    return "unknown" if v in UNKNOWN else v[:64]
+
+
+def label_of(s):
+    attrs = s.get("attributes") or {}
+    text = "".join(c for c in str(attrs.get("friendly_name") or s.get("entity_id")) if c.isprintable())
+    return text.strip()[:60]
+
+
+def number(state, attrs):
+    """A numeric state in the unit it was reported in, as (value, unit) or None."""
+    try:
+        return float(state), str((attrs or {}).get("unit_of_measurement") or "")
+    except ValueError:
+        return None
+
+
+def to_f(value, unit):
+    return value * 9 / 5 + 32 if unit.upper().replace("°", "") == "C" else value
+
+
+def process(cfg, db, st, states, now, alerted):
+    """Store one successful poll and send alerts. Returns the list of alert titles sent."""
+    mode = meta_get(db, "mode", "learning")
+    quiet = now < float(meta_get(db, "quiet_until", 0) or 0)
+    sent = []
+
+    def alert(title, label, priority, tags):
+        notify(cfg, db, title, label, priority, tags)
+        sent.append(title)
+
+    seen = set()
+    for s in selected(states, st["entities"]):
+        eid = str(s["entity_id"]).lower()
+        seen.add(eid)
+        attrs = s.get("attributes") or {}
+        kind = str(attrs.get("device_class") or eid.split(".")[0])[:40]
+        state, label = norm_state(s.get("state")), label_of(s)
+        num = number(state, attrs) if eid.startswith("sensor.") else None
+        unit = str(attrs.get("unit_of_measurement") or "")[:12]
+        row = db.execute("SELECT state, flags, bad_since FROM sensors WHERE entity=?", (eid,)).fetchone()
+        prev, flags, bad = (row[0], set(filter(None, (row[1] or "").split(","))), row[2]) if row else (None, set(), None)
+
+        if state == "unknown":
+            bad = bad or now
+            if now - bad >= st["offline"] and "offline" not in flags:
+                flags.add("offline")
+                alert("Sensor offline", f"{label} has not reported for {(now - bad) // 60} min", "default", "warning")
+        else:
+            bad = None
+            flags.discard("offline")
+
+        changed = prev is None or state != prev
+        if changed and prev is not None and num is None:
+            db.execute("INSERT INTO sensor_events(ts,entity,state,prev) VALUES(?,?,?,?)", (now, eid, state, prev))
+
+        if state == "on" and (changed or prev is None):
+            if kind in st["always"]:
+                alert(WORDS.get(kind, "Alarm"), label, "urgent" if kind in URGENT else "high", "rotating_light")
+            elif kind in st["away"] and mode == "away" and not quiet and now - alerted.get(eid, 0) > AWAY_COOLDOWN:
+                alerted[eid] = now
+                alert(WORDS.get(kind, "Activity") + " while away", label, "high", "door")
+
+        if num is not None and st["freeze_f"] is not None and kind == "temperature" \
+                and any(fnmatch.fnmatchcase(eid, p) for p in st["freeze_entities"]):
+            f = to_f(*num)
+            if f <= st["freeze_f"] and "freeze" not in flags:
+                flags.add("freeze")
+                alert("Freezing temperature", f"{label}: {f:.0f}°F", "high", "snowflake")
+            elif f >= st["freeze_f"] + 3:
+                flags.discard("freeze")
+
+        db.execute(
+            "INSERT INTO sensors(entity,label,kind,state,unit,changed,seen,bad_since,flags) VALUES(?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(entity) DO UPDATE SET label=excluded.label, kind=excluded.kind, state=excluded.state, "
+            "unit=excluded.unit, changed=CASE WHEN sensors.state=excluded.state THEN sensors.changed ELSE excluded.changed END, "
+            "seen=excluded.seen, bad_since=excluded.bad_since, flags=excluded.flags",
+            (eid, label, kind, state, unit, now, now, bad, ",".join(sorted(flags))))
+
+    # An entity that vanished from Home Assistant (or from the allowlist) is unknown, not "as it was".
+    for eid, label, state, bad, flags in db.execute(
+            "SELECT entity, label, state, bad_since, flags FROM sensors").fetchall():
+        if eid in seen:
+            continue
+        if not any(fnmatch.fnmatchcase(eid, p) for p in st["entities"]):
+            db.execute("DELETE FROM sensors WHERE entity=?", (eid,))
+        elif state != "unknown":
+            db.execute("UPDATE sensors SET state='unknown', bad_since=?, changed=? WHERE entity=?", (now, now, eid))
+    db.commit()
+    return sent
+
+
+def run(cfg, db, once=False):
+    st = settings(cfg)
+    if not st["url"] or not st["token"]:
+        sys.exit("Set [homeassistant] url and token in config.ini first (see README, Home Assistant sensors).")
+    alerted, fail_since = {}, None
+    while True:
+        now = int(time.time())
+        try:
+            states = api_get(st, "/api/states")
+        except Exception as exc:
+            msg = str(exc)[:200]
+            if fail_since is None:
+                log(f"Home Assistant poll failed: {msg}")
+            fail_since = fail_since or now
+            meta_set(db, "ha_fail", "%d|%s" % (fail_since, msg))
+            if now - fail_since > 600 and now - alerted.get("down", 0) > 3600:
+                alerted["down"] = now
+                notify(cfg, db, "Home Assistant unreachable", "Sensor states are unknown", "high", "warning")
+        else:
+            if fail_since is not None:
+                log("Home Assistant reachable again")
+            fail_since = None
+            db.execute("DELETE FROM meta WHERE k='ha_fail'")
+            process(cfg, db, st, states, now, alerted)
+            meta_set(db, "ha_ok", now)
+        if once:
+            return
+        time.sleep(st["poll"])
+
+
+def cmd_discover(cfg, args):
+    st = settings(cfg)
+    want = (args.match or "").lower()
+    rows = []
+    for s in api_get(st, "/api/states"):
+        eid = str(s.get("entity_id", ""))
+        if eid.split(".")[0] not in ("binary_sensor", "sensor", "lock", "cover", "switch"):
+            continue
+        attrs = s.get("attributes") or {}
+        text = f"{eid} {attrs.get('friendly_name', '')}".lower()
+        if want in text:
+            rows.append((eid, str(s.get("state")), str(attrs.get("device_class") or "-"), label_of(s)))
+    for r in sorted(rows):
+        print("%-48s %-12s %-16s %s" % r)
+    print(f"\n{len(rows)} entities. Put the ones you want, or patterns such as binary_sensor.yolink_*, "
+          "in [homeassistant] entities.")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("run", help="poll Home Assistant")
+    p.add_argument("--once", action="store_true", help="one poll (testing)")
+    p = sub.add_parser("discover", help="list entities Home Assistant offers")
+    p.add_argument("match", nargs="?", help="only entities whose id or name contains this text")
+    args = ap.parse_args()
+    cfg = watcher.load_cfg()
+    if args.cmd == "run":
+        run(cfg, watcher.db_connect(cfg), once=args.once)
+    else:
+        try:
+            cmd_discover(cfg, args)
+        except Exception as exc:
+            sys.exit(f"Could not read Home Assistant: {exc}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

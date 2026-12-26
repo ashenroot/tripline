@@ -211,6 +211,19 @@ def api_signals():
     return jsonify({"now": now, "start": since, "series": static + rand})
 
 
+@app.get("/api/sensors")
+def api_sensors():
+    """Home Assistant sensors and their recent changes. States are unknown while Home Assistant is unreachable."""
+    db, now = get_db(), int(time.time())
+    down = bool(watcher.meta_get(db, "ha_fail"))
+    rows = [dict(r, state="unknown" if down else r["state"])
+            for r in db.execute("SELECT entity,label,kind,state,unit,changed,seen FROM sensors ORDER BY label")]
+    ev = [dict(r) for r in db.execute(
+        "SELECT e.ts, e.entity, COALESCE(s.label, e.entity) AS label, e.state, e.prev "
+        "FROM sensor_events e LEFT JOIN sensors s ON s.entity=e.entity ORDER BY e.ts DESC LIMIT 50")]
+    return jsonify({"now": now, "reachable": not down, "sensors": rows, "events": ev})
+
+
 @app.get("/api/activity")
 def api_activity():
     hours = max(1, min(int(request.args.get("hours", 24)), 168))

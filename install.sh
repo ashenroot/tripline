@@ -105,12 +105,12 @@ list_bt() {
 if [ "$UNINSTALL" = 1 ]; then
   say "Stopping services"
   if have_systemd; then
-    for u in tripline-tpms tripline-sync tripline-web tripline-watcher; do
+    for u in tripline-ha tripline-tpms tripline-sync tripline-web tripline-watcher; do
       systemctl disable --now "$u" 2>/dev/null || true
     done
     systemctl disable --now kismet 2>/dev/null || true
   fi
-  rm -f "$UNIT_DIR"/tripline-{watcher,web,sync,tpms}.service "$UNIT_DIR"/kismet.service
+  rm -f "$UNIT_DIR"/tripline-{watcher,web,sync,tpms,ha}.service "$UNIT_DIR"/kismet.service
   have_systemd && systemctl daemon-reload
   if [ "$(realpath "$SRC")" = "$(realpath -m "$PREFIX")" ] || [ -d "$PREFIX/.git" ]; then
     say "Kept $PREFIX because it is a git checkout; delete it yourself if you want it gone."
@@ -226,7 +226,7 @@ if [ "$(realpath "$SRC")" = "$(realpath -m "$PREFIX")" ]; then
 else
   say "Installing code to $PREFIX"
   install -d "$PREFIX" "$PREFIX/sources"
-  install -m 0644 "$SRC"/watcher.py "$SRC"/web.py "$SRC"/known_sync.py "$SRC"/tpms.py "$SRC"/identity.py "$SRC"/insight.py "$SRC"/dashboard.html "$PREFIX"/
+  install -m 0644 "$SRC"/watcher.py "$SRC"/web.py "$SRC"/known_sync.py "$SRC"/tpms.py "$SRC"/ha.py "$SRC"/identity.py "$SRC"/insight.py "$SRC"/dashboard.html "$PREFIX"/
   install -m 0644 "$SRC"/sources/*.py "$PREFIX/sources/"
 fi
 
@@ -331,7 +331,7 @@ fi
 # ---------------------------------------------------------------- services
 if have_systemd; then
   say "Installing systemd services"
-  for u in tripline-watcher tripline-web tripline-sync tripline-tpms; do
+  for u in tripline-watcher tripline-web tripline-sync tripline-tpms tripline-ha; do
     sed -e "s|^User=.*|User=$SVC_USER|" \
         -e "s|/etc/tripline/config.ini|$CFG|g" \
         -e "s|/opt/tripline|$PREFIX|g" "$SRC/systemd/$u.service" >"$UNIT_DIR/$u.service"
@@ -346,6 +346,7 @@ if have_systemd; then
   UNITS="tripline-watcher tripline-web"
   [ "$DO_KISMET" = 1 ] && UNITS="kismet $UNITS"
   [ "$SDR" = 1 ] && UNITS="$UNITS tripline-tpms"
+  grep -Eq '^url *= *[^ ]' <(sed -n '/^\[homeassistant\]/,/^\[/p' "$CFG") && UNITS="$UNITS tripline-ha"
   # shellcheck disable=SC2086
   systemctl enable --now $UNITS
   # enable --now leaves running services on their old code, so restart ours after an update

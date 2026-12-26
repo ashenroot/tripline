@@ -77,6 +77,11 @@ CREATE INDEX IF NOT EXISTS ix_vehicle_hits_vid ON vehicle_hits(vid, ts);
 CREATE TABLE IF NOT EXISTS presence (bucket INTEGER, ref TEXT, PRIMARY KEY(bucket, ref)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS networks (
     bssid TEXT PRIMARY KEY, label TEXT, added INTEGER);
+CREATE TABLE IF NOT EXISTS sensors (
+    entity TEXT PRIMARY KEY, label TEXT, kind TEXT, state TEXT, unit TEXT,
+    changed INTEGER, seen INTEGER, bad_since INTEGER, flags TEXT);
+CREATE TABLE IF NOT EXISTS sensor_events (ts INTEGER, entity TEXT, state TEXT, prev TEXT);
+CREATE INDEX IF NOT EXISTS ix_sensor_events_ts ON sensor_events(ts);
 """
 
 
@@ -438,6 +443,7 @@ def purge(db, cfg, now):
     cutoff = now - cfg.getint("detect", "retention_days") * 86400
     db.execute("DELETE FROM sightings WHERE ts<?", (cutoff,))
     db.execute("DELETE FROM vehicle_hits WHERE ts<?", (cutoff,))
+    db.execute("DELETE FROM sensor_events WHERE ts<?", (cutoff,))
     db.execute("DELETE FROM devices WHERE known=0 AND last_seen<? AND mac NOT IN "
                "(SELECT ref FROM entity_members WHERE kind='device')", (cutoff,))
     # Probed names of strangers are personal data: keep them only as long as the device record.
@@ -555,6 +561,33 @@ def component_health(cfg, db, now):
                 "stopped": ("bad", "The tyre-sensor service is not running.", "systemctl status tripline-tpms"),
                 "never": ("bad", "The tyre-sensor service has not started the decoder.", "systemctl status tripline-tpms")}[r["state"]]
         add("sdr", "SDR", *text)
+
+    # Home Assistant sensors (YoLink and others), polled by ha.py
+    if cfg.get("homeassistant", "url", fallback="").strip():
+        poll_ha = cfg.getint("homeassistant", "poll_seconds", fallback=15)
+        ok_ts = float(meta_get(db, "ha_ok", 0) or 0)
+        fail = meta_get(db, "ha_fail")
+        rows = db.execute("SELECT label, state FROM sensors").fetchall()
+        unknown = [r[0] or "?" for r in rows if r[1] == "unknown"]
+        if fail:
+            since, _, msg = fail.partition("|")
+            add("ha", "Sensors", "bad", f"Cannot reach Home Assistant since {ago(float(since or 0))}: {msg}. "
+                "Sensor states are unknown until it answers.",
+                "check [homeassistant] url and token in config.ini; systemctl status tripline-ha")
+        elif not ok_ts:
+            add("ha", "Sensors", "warn", "Home Assistant has not been polled yet.", "systemctl status tripline-ha")
+        elif now - ok_ts > max(60, poll_ha * 6):
+            add("ha", "Sensors", "bad", f"The Home Assistant poller stopped (last good poll {ago(ok_ts)}).",
+                "systemctl status tripline-ha; journalctl -u tripline-ha -n 40")
+        elif not rows:
+            add("ha", "Sensors", "warn", "Connected, but no entity matches [homeassistant] entities.",
+                "python3 ha.py discover")
+        elif unknown:
+            add("ha", "Sensors", "warn", f"{len(unknown)} of {len(rows)} sensors unknown: "
+                + ", ".join(sorted(unknown)[:5]) + (" ..." if len(unknown) > 5 else "") + ".",
+                "check the device's battery and its hub in Home Assistant")
+        else:
+            add("ha", "Sensors", "ok", f"{len(rows)} sensors reporting (last poll {ago(ok_ts)}).")
 
     # Alert delivery
     chans = []
