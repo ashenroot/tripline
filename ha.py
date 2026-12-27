@@ -128,6 +128,23 @@ def changed_at(s, now):
     return int(ts) if now - 3600 <= ts <= now + 30 else now   # small clock skew is fine
 
 
+def as_pulse(db, eid, s):
+    """Turn an image entity into an on/off sensor.
+
+    Its state is the time of the latest picture, so it reads "on" for the one poll
+    where that time changes. The last time is kept in meta, so going unavailable and
+    coming back with the same picture is not a trip. The first one seen is only noted.
+    Home Assistant's own times are dropped: the trip is dated when it reaches us.
+    """
+    stamp = str(s.get("state"))
+    if stamp in ("unknown", "unavailable", "None", ""):
+        return dict(s, last_changed=None)
+    last = meta_get(db, "img:" + eid)
+    db.execute("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", ("img:" + eid, stamp))
+    attrs = dict(s.get("attributes") or {}, device_class="motion")
+    return dict(s, state="on" if last not in (None, stamp) else "off", attributes=attrs, last_changed=None)
+
+
 def check_matches(cfg, db, st, now, mode, quiet, alerted, alert):
     """Finish the trips whose window has passed; alert if a fixed-address device or vehicle showed up."""
     def floor(phy):
@@ -165,6 +182,8 @@ def process(cfg, db, st, states, now, alerted):
     for s in selected(states, st["entities"]):
         eid = str(s["entity_id"]).lower()
         seen.add(eid)
+        if eid.startswith("image."):
+            s = as_pulse(db, eid, s)
         attrs = s.get("attributes") or {}
         kind = str(attrs.get("device_class") or eid.split(".")[0])[:40]
         state, label = norm_state(s.get("state")), label_of(s)
@@ -284,7 +303,7 @@ def cmd_discover(cfg, args):
     rows = []
     for s in api_get(st, "/api/states"):
         eid = str(s.get("entity_id", ""))
-        if eid.split(".")[0] not in ("binary_sensor", "sensor", "lock", "cover", "switch"):
+        if eid.split(".")[0] not in ("binary_sensor", "sensor", "lock", "cover", "switch", "image"):
             continue
         attrs = s.get("attributes") or {}
         text = f"{eid} {attrs.get('friendly_name', '')}".lower()

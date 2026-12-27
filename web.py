@@ -251,7 +251,7 @@ def api_map():
         "COALESCE(m.offline_ok,0) AS offline_ok, COALESCE(m.no_match,0) AS no_match, "
         "(SELECT MAX(ts) FROM sensor_events e WHERE e.entity=s.entity AND e.state='on') AS last_on "
         "FROM sensors s LEFT JOIN map_sensors m ON m.entity=s.entity "
-        "WHERE s.entity LIKE 'binary_sensor.%' ORDER BY s.label").fetchall()
+        "WHERE s.entity LIKE 'binary_sensor.%' OR s.entity LIKE 'image.%' ORDER BY s.label").fetchall()
     sensors = [dict(r, state="unknown" if down else r["state"]) for r in rows]
     events = [dict(r) for r in db.execute(
         "SELECT ts, entity FROM sensor_events WHERE state='on' AND ts>=? ORDER BY ts, rowid LIMIT 200",
