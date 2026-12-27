@@ -49,6 +49,11 @@ Terms used throughout:
 | **Rotating** | An address that changes over time. It shows up as a stream of unrelated devices. |
 | **Entity** | A person, household, vehicle or visitor you have grouped from several devices. |
 
+For Bluetooth this is a heuristic, because Kismet does not record whether an address is public or random. Apple,
+Microsoft, Google and Samsung devices, and addresses that cannot carry a manufacturer prefix (except static random
+ones), count as rotating even when a vendor name is shown. A fixed address from one of those makers is therefore
+counted with the rotating devices and does not alert on its own; mark it known or label it as usual.
+
 ## Install (Raspberry Pi OS, Debian, Ubuntu)
 
 ```

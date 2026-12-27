@@ -20,11 +20,32 @@ class Helpers(unittest.TestCase):
         self.assertIsNone(sources.clean_label("   "))
         self.assertEqual(len(sources.clean_label("x" * 200)), 60)
 
+    def test_stored_bluetooth_rows_are_reclassified_except_yours(self):
+        with tmpdir() as t:
+            cfg = make_cfg(t)
+            db = watcher.db_connect(cfg)
+            for mac, known, label in (("4c:00:00:00:00:01", 0, None), ("4c:00:00:00:00:02", 1, None),
+                                      ("4c:00:00:00:00:03", 0, "Kitchen speaker")):
+                db.execute("INSERT INTO devices(mac,phy,manuf,rand,known,label) VALUES(?,?,?,0,?,?)",
+                           (mac, "Bluetooth", "Apple, Inc.", known, label))
+                db.execute("INSERT INTO sightings VALUES(1,?,?,-60,0)", (mac, "Bluetooth"))
+            db.commit()
+            db.close()
+            watcher._schema_ready.clear()
+            db = watcher.db_connect(cfg)
+            for table in ("devices", "sightings"):
+                self.assertEqual([r[0] for r in db.execute(f"SELECT rand FROM {table} ORDER BY mac")], [1, 0, 0])
+            db.close()
+
     def test_is_random(self):
         self.assertEqual(watcher.is_random("IEEE802.11", "da:11:22:33:44:55", ""), 1)
         self.assertEqual(watcher.is_random("IEEE802.11", "00:11:22:33:44:55", ""), 0)
         self.assertEqual(watcher.is_random("Bluetooth", "5a:11:22:33:44:55", ""), 1)
-        self.assertEqual(watcher.is_random("Bluetooth", "5a:11:22:33:44:55", "Apple"), 0)
+        self.assertEqual(watcher.is_random("Bluetooth", "58:11:22:33:44:55", "Acme"), 0)
+        self.assertEqual(watcher.is_random("Bluetooth", "4c:11:22:33:44:55", "Apple, Inc."), 1)
+        self.assertEqual(watcher.is_random("Bluetooth", "f7:11:22:33:44:55", "Apple, Inc."), 1)
+        self.assertEqual(watcher.is_random("Bluetooth", "3b:11:22:33:44:55", "Acme"), 1)
+        self.assertEqual(watcher.is_random("IEEE802.11", "00:11:22:33:44:55", "Apple"), 0)
         # static random (top bits 11) stays put, so it is not rotating even without a vendor
         self.assertEqual(watcher.is_random("Bluetooth", "ca:11:22:33:44:55", ""), 0)
         self.assertEqual(watcher.is_random("Bluetooth", "1a:11:22:33:44:55", ""), 1)

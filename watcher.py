@@ -17,6 +17,7 @@ import base64
 import configparser
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -120,8 +121,26 @@ def db_connect(cfg):
             db.execute(f"ALTER TABLE devices ADD COLUMN {col} {ddl}")
     db.commit()
     _lowercase_macs(db)
+    _reclassify_bt(db)
     _schema_ready.add(path)
     return db
+
+
+def _reclassify_bt(db):
+    """Apply the current rotating-address rule to Bluetooth rows stored as fixed.
+
+    Devices you made known, labelled or linked to an entity are left alone.
+    """
+    rows = db.execute("SELECT mac, phy, manuf FROM devices WHERE rand=0 AND known=0 "
+                      "AND COALESCE(label,'')='' AND mac NOT IN "
+                      "(SELECT ref FROM entity_members WHERE kind='device')").fetchall()
+    macs = [mac for mac, phy, manuf in rows if is_bt(phy) and is_random(phy, mac, manuf)]
+    for i in range(0, len(macs), 500):
+        chunk = macs[i:i + 500]
+        marks = ",".join("?" * len(chunk))
+        db.execute(f"UPDATE devices SET rand=1 WHERE mac IN ({marks})", chunk)
+        db.execute(f"UPDATE sightings SET rand=1 WHERE mac IN ({marks})", chunk)
+    db.commit()
 
 
 def _lowercase_macs(db):
@@ -249,21 +268,33 @@ def is_bt(phy):
     return "bluetooth" in (phy or "").lower() or (phy or "").lower() in ("btle", "bt")
 
 
+ROTATING_BT_VENDORS = re.compile(r"\b(apple|microsoft|google|samsung)\b", re.I)
+
+
 def is_random(phy, mac, manuf):
     """Heuristic: does this address rotate?
 
     Wi-Fi: locally-administered bit set in the first octet.
-    Bluetooth: no vendor (OUI) resolved and not a static random address (top two bits 11).
+
+    Bluetooth: Kismet does not say whether an address is public or random, and it shows a vendor name for
+    many random ones, so a vendor alone proves nothing. In order:
+      - Apple, Microsoft, Google and Samsung devices rotate (a fixed one of theirs is only counted);
+      - top two bits 11 is a static random address, which stays put until the device restarts;
+      - either of the low two bits of the first octet rules out a manufacturer prefix, so it rotates;
+      - otherwise a vendor means a fixed address, and no vendor means a rotating one.
     """
     if is_bt(phy):
-        if manuf and manuf.lower() != "unknown":
-            return 0
-        # No vendor. Per the Bluetooth spec the top two bits tell random addresses apart: 11 is a static
-        # random address that stays put until the device restarts, so it is not treated as rotating.
+        if ROTATING_BT_VENDORS.search(manuf or ""):
+            return 1
         try:
-            return 0 if int(mac.split(":")[0], 16) >> 6 == 3 else 1
+            first = int(mac.split(":")[0], 16)
         except ValueError:
             return 1
+        if first >> 6 == 3:
+            return 0
+        if first & 0x03:
+            return 1
+        return 0 if manuf and manuf.lower() != "unknown" else 1
     try:
         return 1 if int(mac.split(":")[0], 16) & 0x02 else 0
     except ValueError:
