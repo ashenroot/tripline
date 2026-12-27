@@ -352,12 +352,16 @@ dialog input,dialog select{width:100%;margin-top:4px}
         <option value="armed">Alert: home and away</option>
         <option value="away">Alert: away only</option>
         <option value="never">Alert: never</option>
+        <option value="always">Alert: every mode</option>
       </select>
+      <label class="dim"><input type="checkbox" id="me-offline"> offline is normal</label>
       <button class="btn primary" id="me-save">Save</button>
       <button class="btn" id="me-zoneall">Apply alert to whole zone</button>
       <button class="btn danger" id="me-remove">Take off map</button>
     </div>
   </div>
+  <h2 style="margin-top:18px">New devices seen with motion</h2>
+  <div id="match-list"></div>
   <h2 style="margin-top:18px">Sequences</h2>
   <p class="dim" style="margin:0 0 8px">Alert when one sensor trips and then another, for example arriving (outer, then inner).</p>
   <div id="path-list"></div>
@@ -561,13 +565,14 @@ function renderMap() {
     stage.appendChild(pin);
   }
   drawTrail();
+  renderMatches();
   renderPaths();
 }
 function selectPin(id) {
   mapSel = id;
   const s = mapSensor(id);
   $('#map-edit').classList.toggle('hidden', !s);
-  if (s) { $('#me-title').textContent = s.label; $('#me-zone').value = s.zone || ''; $('#me-alert').value = s.alert; }
+  if (s) { $('#me-title').textContent = s.label; $('#me-zone').value = s.zone || ''; $('#me-alert').value = s.alert; $('#me-offline').checked = !!s.offline_ok; }
   renderMap();
 }
 function drawTrail() {
@@ -588,6 +593,18 @@ function drawTrail() {
     head.setAttribute('fill', '#ffb020');
     head.setAttribute('transform', 'translate(' + (x1 + x2) / 2 + ',' + (y1 + y2) / 2 + ') rotate(' + Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI + ')');
     g.appendChild(line); g.appendChild(head); svg.appendChild(g);
+  }
+}
+function renderMatches() {
+  const list = $('#match-list');
+  list.textContent = '';
+  if (!mapData.matches.length) list.appendChild(el('p', 'dim', 'Nothing in the last 24 hours.'));
+  for (const m of mapData.matches) {
+    const s = mapSensor(m.entity), row = el('div', 'mem');
+    row.appendChild(el('strong', null, s ? s.label : m.entity));
+    row.appendChild(el('span', 'dim', ago(m.ts)));
+    row.appendChild(el('span', m.strong ? null : 'dim', m.result));
+    list.appendChild(row);
   }
 }
 function renderPaths() {
@@ -627,7 +644,7 @@ $('#map-file').onchange = async ev => {
   } catch (e) { $('#map-msg').textContent = 'Upload failed. Use a PNG or JPEG under 8 MB.'; }
   await loadMap();
 };
-$('#me-save').onclick = () => mapPost('/api/map/sensor', { entity: mapSel, zone: $('#me-zone').value, alert: $('#me-alert').value });
+$('#me-save').onclick = () => mapPost('/api/map/sensor', { entity: mapSel, zone: $('#me-zone').value, alert: $('#me-alert').value, offline_ok: $('#me-offline').checked });
 $('#me-zoneall').onclick = async () => {
   const zone = $('#me-zone').value.trim(), alert = $('#me-alert').value;
   if (!zone) { $('#map-msg').textContent = 'Give the sensor a zone first.'; return; }

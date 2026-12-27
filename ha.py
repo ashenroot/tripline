@@ -38,6 +38,8 @@ WORDS = {"moisture": "Water leak", "smoke": "Smoke", "gas": "Gas", "carbon_monox
          "opening": "Opening open", "motion": "Motion", "occupancy": "Occupancy", "vibration": "Vibration"}
 MAX_BODY = 8_000_000
 AWAY_COOLDOWN = 300  # seconds between repeat away alerts for one sensor
+MATCH_GRACE = 20    # seconds for the watcher to record the last sightings
+MATCH_STALE = 600
 
 
 def csv(text):
@@ -56,7 +58,9 @@ def settings(cfg):
             "offline": max(1, cfg.getint("homeassistant", "offline_minutes", fallback=60)) * 60,
             "always": tuple(csv(g("always_classes")) or ALWAYS),
             "away": tuple(csv(g("away_classes")) or AWAY),
-            "freeze_f": freeze, "freeze_entities": csv(g("freeze_entities"))}
+            "freeze_f": freeze, "freeze_entities": csv(g("freeze_entities")),
+            "match": max(0, cfg.getint("homeassistant", "correlate_seconds", fallback=120)),
+            "absent": max(1, cfg.getint("homeassistant", "absent_minutes", fallback=60)) * 60}
 
 
 def api_get(st, path):
@@ -124,6 +128,29 @@ def changed_at(s, now):
     return int(ts) if now - 3600 <= ts <= now + 30 else now   # small clock skew is fine
 
 
+def check_matches(cfg, db, st, now, mode, quiet, alerted, alert):
+    """Finish the trips whose window has passed; alert if a fixed-address device or vehicle showed up."""
+    def floor(phy):
+        return cfg.getint("detect", "bt_rssi" if watcher.is_bt(phy) else "wifi_rssi")
+
+    for row_id, at, eid, due in db.execute(
+            "SELECT rowid, ts, entity, due FROM motion_checks WHERE result IS NULL AND due<=?", (now,)).fetchall():
+        text, strong = "", False
+        if now - due <= MATCH_STALE:   # too old to be worth an alert after an outage
+            text, strong = sensormap.match(db, at, st["match"], st["absent"], floor)
+        db.execute("UPDATE motion_checks SET result=?, strong=? WHERE rowid=?", (text, int(strong), row_id))
+        sensor = db.execute("SELECT label, kind FROM sensors WHERE entity=?", (eid,)).fetchone()
+        if not strong or not sensor:
+            continue
+        setting = sensormap.sensor_alert(db, eid)
+        if setting == "default":
+            setting = "away" if sensor[1] in st["away"] else "never"
+        if sensormap.should_alert(setting, mode, quiet) and now - alerted.get("match:" + eid, 0) > AWAY_COOLDOWN:
+            alerted["match:" + eid] = now
+            alert(WORDS.get(sensor[1], "Activity") + " with a new device", "%s, plus %s" % (sensor[0], text),
+                  "high", "satellite")
+
+
 def process(cfg, db, st, states, now, alerted):
     """Store one successful poll and send alerts. Returns the list of alert titles sent."""
     mode = meta_get(db, "mode", "learning")
@@ -148,7 +175,7 @@ def process(cfg, db, st, states, now, alerted):
 
         if state == "unknown":
             bad = bad or now
-            if now - bad >= st["offline"] and "offline" not in flags:
+            if now - bad >= st["offline"] and "offline" not in flags and not sensormap.offline_ok(db, eid):
                 flags.add("offline")
                 alert("Sensor offline", f"{label} has not reported for {(now - bad) // 60} min", "default", "warning")
         else:
@@ -169,7 +196,14 @@ def process(cfg, db, st, states, now, alerted):
                 setting = sensormap.sensor_alert(db, eid)
                 if setting == "default":
                     setting = "away" if kind in st["away"] else "never"
-                if sensormap.should_alert(setting, mode, quiet) and now - alerted.get(eid, 0) > AWAY_COOLDOWN:
+                due = sensormap.should_alert(setting, mode, quiet)
+                # Look for new radios around this trip once the window after it has passed.
+                if due and setting != "always" and eid in turned_on and st["match"] and not db.execute(
+                        "SELECT 1 FROM motion_checks WHERE entity=? AND result IS NULL", (eid,)).fetchone():
+                    at = turned_on[eid]
+                    db.execute("INSERT INTO motion_checks(ts,entity,due) VALUES(?,?,?)",
+                               (at, eid, at + st["match"] + MATCH_GRACE))
+                if due and now - alerted.get(eid, 0) > AWAY_COOLDOWN:
                     alerted[eid] = now
                     suffix = " while away" if mode == "away" else ""
                     alert(WORDS.get(kind, "Activity") + suffix, label, "high", "door")
@@ -197,6 +231,8 @@ def process(cfg, db, st, states, now, alerted):
             alerted[key] = now
             names = dict(db.execute("SELECT entity, label FROM sensors WHERE entity IN (?,?)", (first, second)))
             alert(name, "%s, then %s" % (names.get(first, first), names.get(second, second)), "high", "footprints")
+
+    check_matches(cfg, db, st, now, mode, quiet, alerted, alert)
 
     # An entity that vanished from Home Assistant (or from the allowlist) is unknown, not "as it was".
     for eid, label, state, bad, flags in db.execute(

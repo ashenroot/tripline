@@ -84,7 +84,9 @@ CREATE TABLE IF NOT EXISTS sensors (
 CREATE TABLE IF NOT EXISTS sensor_events (ts INTEGER, entity TEXT, state TEXT, prev TEXT);
 CREATE INDEX IF NOT EXISTS ix_sensor_events_ts ON sensor_events(ts);
 CREATE TABLE IF NOT EXISTS map_sensors (
-    entity TEXT PRIMARY KEY, x REAL, y REAL, zone TEXT, alert TEXT);
+    entity TEXT PRIMARY KEY, x REAL, y REAL, zone TEXT, alert TEXT, offline_ok INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS motion_checks (
+    ts INTEGER, entity TEXT, due INTEGER, result TEXT, strong INTEGER);
 CREATE TABLE IF NOT EXISTS sensor_paths (
     id INTEGER PRIMARY KEY, name TEXT, first TEXT, second TEXT, within INTEGER, alert TEXT);
 """
@@ -119,6 +121,8 @@ def db_connect(cfg):
     for col, ddl in (("src", "TEXT"), ("synced_at", "INTEGER"), ("bssid", "TEXT"), ("extra", "TEXT"), ("fp", "TEXT")):
         if col not in cols:
             db.execute(f"ALTER TABLE devices ADD COLUMN {col} {ddl}")
+    if "offline_ok" not in {r[1] for r in db.execute("PRAGMA table_info(map_sensors)")}:
+        db.execute("ALTER TABLE map_sensors ADD COLUMN offline_ok INTEGER DEFAULT 0")
     db.commit()
     _lowercase_macs(db)
     _reclassify_bt(db)
@@ -479,6 +483,7 @@ def purge(db, cfg, now):
     db.execute("DELETE FROM sightings WHERE ts<?", (cutoff,))
     db.execute("DELETE FROM vehicle_hits WHERE ts<?", (cutoff,))
     db.execute("DELETE FROM sensor_events WHERE ts<?", (cutoff,))
+    db.execute("DELETE FROM motion_checks WHERE ts<?", (cutoff,))
     db.execute("DELETE FROM devices WHERE known=0 AND last_seen<? AND mac NOT IN "
                "(SELECT ref FROM entity_members WHERE kind='device')", (cutoff,))
     # Probed names of strangers are personal data: keep them only as long as the device record.
@@ -602,8 +607,10 @@ def component_health(cfg, db, now):
         poll_ha = cfg.getint("homeassistant", "poll_seconds", fallback=15)
         ok_ts = float(meta_get(db, "ha_ok", 0) or 0)
         fail = meta_get(db, "ha_fail")
-        rows = db.execute("SELECT label, state FROM sensors").fetchall()
-        unknown = [r[0] or "?" for r in rows if r[1] == "unknown"]
+        rows = db.execute(
+            "SELECT s.label, s.state, COALESCE(m.offline_ok,0) FROM sensors s "
+            "LEFT JOIN map_sensors m ON m.entity=s.entity").fetchall()
+        unknown = [r[0] or "?" for r in rows if r[1] == "unknown" and not r[2]]
         if fail:
             since, _, msg = fail.partition("|")
             add("ha", "Sensors", "bad", f"Cannot reach Home Assistant since {ago(float(since or 0))}: {msg}. "
@@ -853,7 +860,7 @@ def cmd_doctor(cfg, db, args):
 
 
 DISCOVERED = ("sightings", "devices", "probes", "counts", "alerts", "vehicles", "vehicle_pairs", "vehicle_hits",
-              "presence", "dismissed", "entity_members", "entities")
+              "presence", "motion_checks", "dismissed", "entity_members", "entities")
 
 
 def reset_db(db, everything=False):

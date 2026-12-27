@@ -481,6 +481,13 @@ The **Map** tab places motion and door sensors on an image of your property.
 - **Place:** press a sensor's button, then tap the map. Drag a pin to move it.
 - **Alerts per sensor or zone:** default (the table above), home and away, away only, or never. Leak, smoke,
   gas and CO sensors always alert.
+- **Offline is normal:** no offline alert or health warning, for a sensor with a poor signal (one in a
+  metal mailbox, say).
+- **Every mode:** alerts even while learning or in a guest window.
+- **New devices with motion:** after a trip that could alert, `ha.py` looks for unknown radios that appeared
+  within `correlate_seconds` either side and had been absent for `absent_minutes`. A fixed address or an
+  unknown tyre sensor sends a second alert; rotating addresses are only listed on the Map tab. Finding
+  nothing does not mean nobody was there.
 - **Sequences:** "A then B within N seconds", for example an outer and then an inner sensor on a drive.
 
 Lines on the map show the order sensors tripped. Order comes from Home Assistant's change times, but

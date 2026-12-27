@@ -248,6 +248,7 @@ def api_map():
     down = bool(watcher.meta_get(db, "ha_fail"))
     rows = db.execute(
         "SELECT s.entity, s.label, s.kind, s.state, m.x, m.y, m.zone, COALESCE(m.alert,'default') AS alert, "
+        "COALESCE(m.offline_ok,0) AS offline_ok, "
         "(SELECT MAX(ts) FROM sensor_events e WHERE e.entity=s.entity AND e.state='on') AS last_on "
         "FROM sensors s LEFT JOIN map_sensors m ON m.entity=s.entity "
         "WHERE s.entity LIKE 'binary_sensor.%' ORDER BY s.label").fetchall()
@@ -256,12 +257,15 @@ def api_map():
         "SELECT ts, entity FROM sensor_events WHERE state='on' AND ts>=? ORDER BY ts, rowid LIMIT 200",
         (now - 600,))]
     paths = [dict(r) for r in db.execute("SELECT id,name,first,second,within,alert FROM sensor_paths ORDER BY id")]
+    matches = [dict(r) for r in db.execute(
+        "SELECT ts, entity, result, strong FROM motion_checks WHERE result<>'' AND ts>=? ORDER BY ts DESC LIMIT 20",
+        (now - 86400,))]
     try:
         version = int(os.path.getmtime(map_image_path()) * 1000)
     except OSError:
         version = 0
     return jsonify({"now": now, "reachable": not down, "image": version,
-                    "sensors": sensors, "events": events, "paths": paths})
+                    "sensors": sensors, "events": events, "paths": paths, "matches": matches})
 
 
 @app.get("/api/map/image")
@@ -292,13 +296,13 @@ def _known_sensor(db, entity):
 
 @app.post("/api/map/sensor")
 def api_map_sensor():
-    """Set any of position, zone and alert for one sensor; keys left out are kept."""
+    """Set any of position, zone, alert and offline_ok for one sensor; keys left out are kept."""
     b, db = body(), get_db()
     entity = str(b.get("entity", ""))
     if not _known_sensor(db, entity):
         return jsonify({"error": "unknown sensor"}), 404
-    row = db.execute("SELECT x,y,zone,alert FROM map_sensors WHERE entity=?", (entity,)).fetchone()
-    x, y, zone, alert = tuple(row) if row else (None, None, None, "default")
+    row = db.execute("SELECT x,y,zone,alert,offline_ok FROM map_sensors WHERE entity=?", (entity,)).fetchone()
+    x, y, zone, alert, offline_ok = tuple(row) if row else (None, None, None, "default", 0)
     if "x" in b or "y" in b:
         x, y = b.get("x"), b.get("y")
         if x is not None or y is not None:
@@ -314,8 +318,10 @@ def api_map_sensor():
         alert = b.get("alert")
         if alert not in sensormap.SENSOR_ALERTS:
             return jsonify({"error": "bad alert setting"}), 400
-    db.execute("INSERT OR REPLACE INTO map_sensors(entity,x,y,zone,alert) VALUES(?,?,?,?,?)",
-               (entity, x, y, zone, alert))
+    if "offline_ok" in b:
+        offline_ok = 1 if b.get("offline_ok") is True else 0
+    db.execute("INSERT OR REPLACE INTO map_sensors(entity,x,y,zone,alert,offline_ok) VALUES(?,?,?,?,?,?)",
+               (entity, x, y, zone, alert, offline_ok))
     db.commit()
     return jsonify({"ok": True})
 
