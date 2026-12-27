@@ -355,6 +355,7 @@ dialog input,dialog select{width:100%;margin-top:4px}
         <option value="always">Alert: every mode</option>
       </select>
       <label class="dim"><input type="checkbox" id="me-offline"> offline is normal</label>
+      <label class="dim"><input type="checkbox" id="me-match"> match new devices</label>
       <button class="btn primary" id="me-save">Save</button>
       <button class="btn" id="me-zoneall">Apply alert to whole zone</button>
       <button class="btn danger" id="me-remove">Take off map</button>
@@ -572,7 +573,7 @@ function selectPin(id) {
   mapSel = id;
   const s = mapSensor(id);
   $('#map-edit').classList.toggle('hidden', !s);
-  if (s) { $('#me-title').textContent = s.label; $('#me-zone').value = s.zone || ''; $('#me-alert').value = s.alert; $('#me-offline').checked = !!s.offline_ok; }
+  if (s) { $('#me-title').textContent = s.label; $('#me-zone').value = s.zone || ''; $('#me-alert').value = s.alert; $('#me-offline').checked = !!s.offline_ok; $('#me-match').checked = !s.no_match; }
   renderMap();
 }
 function drawTrail() {
@@ -644,7 +645,7 @@ $('#map-file').onchange = async ev => {
   } catch (e) { $('#map-msg').textContent = 'Upload failed. Use a PNG or JPEG under 8 MB.'; }
   await loadMap();
 };
-$('#me-save').onclick = () => mapPost('/api/map/sensor', { entity: mapSel, zone: $('#me-zone').value, alert: $('#me-alert').value, offline_ok: $('#me-offline').checked });
+$('#me-save').onclick = () => mapPost('/api/map/sensor', { entity: mapSel, zone: $('#me-zone').value, alert: $('#me-alert').value, offline_ok: $('#me-offline').checked, no_match: !$('#me-match').checked });
 $('#me-zoneall').onclick = async () => {
   const zone = $('#me-zone').value.trim(), alert = $('#me-alert').value;
   if (!zone) { $('#map-msg').textContent = 'Give the sensor a zone first.'; return; }

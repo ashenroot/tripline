@@ -484,7 +484,7 @@ The **Map** tab places motion and door sensors on an image of your property.
 - **Offline is normal:** no offline alert or health warning, for a sensor with a poor signal (one in a
   metal mailbox, say).
 - **Every mode:** alerts even while learning or in a guest window.
-- **New devices with motion:** after a trip that could alert, `ha.py` looks for unknown radios that appeared
+- **New devices with motion** (the *match new devices* box, on by default; off while learning or in a guest window): after a trip that could alert, `ha.py` looks for unknown radios that appeared
   within `correlate_seconds` either side and had been absent for `absent_minutes`. A fixed address or an
   unknown tyre sensor sends a second alert; rotating addresses are only listed on the Map tab. Finding
   nothing does not mean nobody was there.

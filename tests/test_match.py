@@ -58,6 +58,18 @@ class Match(Base):
 
 
 class SensorOptions(Base):
+    def test_matching_can_be_switched_off_per_sensor(self):
+        watcher.meta_set(self.db, "mode", "away")
+        self.post("/api/map/sensor", entity=A, no_match=True)
+        self.poll([ent(A, "on"), ent(B, "off")], NOW + 10)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM motion_checks").fetchone()[0], 0)
+
+    def test_waking_from_offline_straight_to_on_is_a_trip(self):
+        watcher.meta_set(self.db, "mode", "away")
+        self.poll([ent(A, "unavailable"), ent(B, "off")], NOW + 10)
+        self.poll([ent(A, "on"), ent(B, "off")], NOW + 20)
+        self.assertEqual(self.db.execute("SELECT entity FROM motion_checks").fetchall(), [(A,)])
+
     def test_every_mode_alerts_while_learning(self):
         watcher.meta_set(self.db, "mode", "learning")
         self.post("/api/map/sensor", entity=A, alert="always")

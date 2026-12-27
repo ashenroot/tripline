@@ -84,7 +84,8 @@ CREATE TABLE IF NOT EXISTS sensors (
 CREATE TABLE IF NOT EXISTS sensor_events (ts INTEGER, entity TEXT, state TEXT, prev TEXT);
 CREATE INDEX IF NOT EXISTS ix_sensor_events_ts ON sensor_events(ts);
 CREATE TABLE IF NOT EXISTS map_sensors (
-    entity TEXT PRIMARY KEY, x REAL, y REAL, zone TEXT, alert TEXT, offline_ok INTEGER DEFAULT 0);
+    entity TEXT PRIMARY KEY, x REAL, y REAL, zone TEXT, alert TEXT, offline_ok INTEGER DEFAULT 0,
+    no_match INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS motion_checks (
     ts INTEGER, entity TEXT, due INTEGER, result TEXT, strong INTEGER);
 CREATE TABLE IF NOT EXISTS sensor_paths (
@@ -121,8 +122,10 @@ def db_connect(cfg):
     for col, ddl in (("src", "TEXT"), ("synced_at", "INTEGER"), ("bssid", "TEXT"), ("extra", "TEXT"), ("fp", "TEXT")):
         if col not in cols:
             db.execute(f"ALTER TABLE devices ADD COLUMN {col} {ddl}")
-    if "offline_ok" not in {r[1] for r in db.execute("PRAGMA table_info(map_sensors)")}:
-        db.execute("ALTER TABLE map_sensors ADD COLUMN offline_ok INTEGER DEFAULT 0")
+    cols = {r[1] for r in db.execute("PRAGMA table_info(map_sensors)")}
+    for col in ("offline_ok", "no_match"):
+        if col not in cols:
+            db.execute(f"ALTER TABLE map_sensors ADD COLUMN {col} INTEGER DEFAULT 0")
     db.commit()
     _lowercase_macs(db)
     _reclassify_bt(db)

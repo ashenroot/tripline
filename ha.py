@@ -186,7 +186,7 @@ def process(cfg, db, st, states, now, alerted):
         if changed and prev is not None and num is None:
             at = changed_at(s, now)
             db.execute("INSERT INTO sensor_events(ts,entity,state,prev) VALUES(?,?,?,?)", (at, eid, state, prev))
-            if state == "on" and prev == "off":
+            if state == "on" and prev in ("off", "unknown"):   # a sleeping sensor can wake straight to "on"
                 turned_on[eid] = at
 
         if state == "on" and (changed or prev is None):
@@ -198,8 +198,9 @@ def process(cfg, db, st, states, now, alerted):
                     setting = "away" if kind in st["away"] else "never"
                 due = sensormap.should_alert(setting, mode, quiet)
                 # Look for new radios around this trip once the window after it has passed.
-                if due and setting != "always" and eid in turned_on and st["match"] and not db.execute(
-                        "SELECT 1 FROM motion_checks WHERE entity=? AND result IS NULL", (eid,)).fetchone():
+                if (due and eid in turned_on and st["match"] and mode != "learning" and not quiet
+                        and sensormap.matching_on(db, eid) and not db.execute(
+                        "SELECT 1 FROM motion_checks WHERE entity=? AND result IS NULL", (eid,)).fetchone()):
                     at = turned_on[eid]
                     db.execute("INSERT INTO motion_checks(ts,entity,due) VALUES(?,?,?)",
                                (at, eid, at + st["match"] + MATCH_GRACE))

@@ -33,6 +33,11 @@ def offline_ok(db, entity):
     return bool(row and row[0])
 
 
+def matching_on(db, entity):
+    row = db.execute("SELECT no_match FROM map_sensors WHERE entity=?", (entity,)).fetchone()
+    return not (row and row[0])
+
+
 def match(db, at, window, absent, floor):
     """Unknown radios that showed up around a sensor trip at time `at`.
 
