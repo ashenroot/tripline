@@ -100,7 +100,7 @@ Basic auth over plain HTTP is unencrypted, so keep a LAN-facing UI on a network 
    suid-root helpers, and put the user that runs it in the `kismet` group.
 2. Create `~/.kismet/kismet_httpd.conf` for that user with `httpd_username` and `httpd_password`.
 3. `sudo cp examples/kismet_site.conf /etc/kismet/` and set your Wi-Fi interface (`iw dev`).
-4. Copy `watcher.py web.py known_sync.py identity.py insight.py tpms.py ha.py dashboard.html` and `sources/` to `/opt/tripline`,
+4. Copy `watcher.py web.py known_sync.py identity.py insight.py tpms.py ha.py sensormap.py dashboard.html` and `sources/` to `/opt/tripline`,
    copy `config.example.ini` to `/etc/tripline/config.ini` and edit it.
 5. Copy `systemd/*.service` to `/etc/systemd/system/`, set `User=`, then
    `sudo systemctl enable --now kismet tripline-watcher tripline-web` (add `tripline-tpms` if you use an SDR, `tripline-ha` for Home Assistant sensors).
@@ -466,6 +466,21 @@ the **Sensors** indicator turns red; Wi-Fi, Bluetooth and SDR detection carry on
 | door, window, garage, motion, occupancy, vibration | in away mode only, outside a guest window; repeats for one sensor are held back for 5 minutes |
 | temperature sensors named in `freeze_entities` | once at or below `freeze_f` (degrees F, converted from C); re-arms 3 degrees above |
 | any listed sensor unavailable for `offline_minutes` | once, so a dead battery is not read as a quiet house |
+
+### Sensor map
+
+The **Map** tab places motion and door sensors on an image of your property.
+
+- **Upload image:** a PNG or JPEG up to 8 MB (a sketch, floor plan or aerial view). It is stored next to the
+  database, never in the repository.
+- **Place:** press a sensor's button, then tap the map. Drag a pin to move it.
+- **Alerts per sensor or zone:** default (the table above), home and away, away only, or never. Leak, smoke,
+  gas and CO sensors always alert.
+- **Sequences:** "A then B within N seconds", for example an outer and then an inner sensor on a drive.
+
+Lines on the map show the order sensors tripped. Order comes from Home Assistant's change times, but
+`ha.py` only samples every `poll_seconds`, so a sensor that turns on and off between two polls is missed.
+The guest window and learning mode silence sensor and sequence alerts.
 
 `GET /api/sensors` returns the current states and the last 50 changes. Numeric readings (temperature) are kept as
 the latest value only; open/closed and on/off changes are logged for `retention_days`.

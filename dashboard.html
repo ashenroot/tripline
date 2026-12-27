@@ -133,6 +133,17 @@ dialog input,dialog select{width:100%;margin-top:4px}
 .vcard{cursor:pointer}.vcard:hover,.vcard:focus-visible{border-color:var(--accent);outline:none}
 .vc-top{display:flex;align-items:baseline;gap:10px}.vc-top .v{font:700 28px/1.1 var(--mono);text-shadow:0 0 16px currentColor}
 .vc-row{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-top:1px solid var(--line);font-size:13px}
+#map-stage{position:relative;width:100%;min-height:120px;border:1px solid var(--line);border-radius:12px;overflow:hidden;user-select:none}
+#map-stage.blank{aspect-ratio:4/3;background:repeating-linear-gradient(0deg,transparent 0 39px,var(--line) 39px 40px),repeating-linear-gradient(90deg,transparent 0 39px,var(--line) 39px 40px)}
+#map-img{display:block;width:100%;height:auto}
+#map-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.pin{position:absolute;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:3px;background:none;border:0;padding:4px;touch-action:none}
+.pin i{width:18px;height:18px;border-radius:50%;background:var(--green);border:3px solid #070b10;box-shadow:0 0 0 2px var(--green)}
+.pin span{font:11px var(--mono);background:rgba(7,11,16,.85);border-radius:6px;padding:1px 6px;white-space:nowrap}
+.pin.recent i{background:var(--amber);box-shadow:0 0 0 2px var(--amber)}
+.pin.on i{background:var(--red);box-shadow:0 0 0 2px var(--red),0 0 18px 6px var(--red)}
+.pin.unknown i{background:var(--dim);box-shadow:0 0 0 2px var(--dim)}
+.pin.sel span{outline:2px solid var(--accent)}
 .hidden,[hidden]{display:none!important}
 </style>
 </head>
@@ -147,6 +158,7 @@ dialog input,dialog select{width:100%;margin-top:4px}
     <button role="tab" id="tab-dash" aria-selected="true">Dashboard</button>
     <button role="tab" id="tab-dev" aria-selected="false">Devices</button>
     <button role="tab" id="tab-ent" aria-selected="false">Entities</button>
+    <button role="tab" id="tab-map" aria-selected="false">Map</button>
   </nav>
   <span id="clock"></span>
 </header>
@@ -321,6 +333,46 @@ dialog input,dialog select{width:100%;margin-top:4px}
   <h2 style="margin-top:20px">Entities</h2>
   <div id="ent-list"></div>
 </section>
+
+<section id="view-map" class="card hidden">
+  <h2>Sensor map</h2>
+  <div class="row" style="margin-bottom:10px">
+    <label class="btn">Upload image<input type="file" id="map-file" accept="image/png,image/jpeg" hidden></label>
+    <span class="dim" id="map-msg"></span>
+  </div>
+  <div class="row" id="map-unplaced" style="margin-bottom:10px"></div>
+  <div id="map-stage" class="blank"><img id="map-img" class="hidden" alt="Property map"><svg id="map-svg"></svg></div>
+  <p class="note">Red: active. Amber: active in the last 2 minutes. Lines show the order sensors tripped. Drag a pin to move it.</p>
+  <div id="map-edit" class="ecard hidden">
+    <h3 id="me-title"></h3>
+    <div class="row">
+      <input type="text" id="me-zone" placeholder="Zone" aria-label="Zone" maxlength="40">
+      <select id="me-alert" aria-label="Motion or door alerts">
+        <option value="default">Alert: default (away only)</option>
+        <option value="armed">Alert: home and away</option>
+        <option value="away">Alert: away only</option>
+        <option value="never">Alert: never</option>
+      </select>
+      <button class="btn primary" id="me-save">Save</button>
+      <button class="btn" id="me-zoneall">Apply alert to whole zone</button>
+      <button class="btn danger" id="me-remove">Take off map</button>
+    </div>
+  </div>
+  <h2 style="margin-top:18px">Sequences</h2>
+  <p class="dim" style="margin:0 0 8px">Alert when one sensor trips and then another, for example arriving (outer, then inner).</p>
+  <div id="path-list"></div>
+  <div class="row">
+    <input type="text" id="path-name" placeholder="Name, e.g. Arriving" aria-label="Sequence name" maxlength="40">
+    <select id="path-first" aria-label="First sensor"></select>
+    <span class="dim">then</span>
+    <select id="path-second" aria-label="Second sensor"></select>
+    <span class="dim">within</span>
+    <input type="text" id="path-within" value="120" inputmode="numeric" size="4" aria-label="Seconds">
+    <span class="dim">s</span>
+    <select id="path-alert" aria-label="When"><option value="away">away only</option><option value="armed">home and away</option></select>
+    <button class="btn primary" id="path-add">Add sequence</button>
+  </div>
+</section>
 </main>
 
 <div class="toast hidden" id="toast" role="status"></div>
@@ -432,16 +484,168 @@ function setTab(t) {
   $('#view-dash').classList.toggle('hidden', t !== 'dash');
   $('#view-dev').classList.toggle('hidden', t !== 'dev');
   $('#view-ent').classList.toggle('hidden', t !== 'ent');
+  $('#view-map').classList.toggle('hidden', t !== 'map');
   $('#tab-dash').setAttribute('aria-selected', t === 'dash');
   $('#tab-dev').setAttribute('aria-selected', t === 'dev');
   $('#tab-ent').setAttribute('aria-selected', t === 'ent');
+  $('#tab-map').setAttribute('aria-selected', t === 'map');
   if (t === 'dash') { resizeRadar(); resizeTl(); if (lastAct) drawActivity(lastAct); tickFast(); tickSlow(); }
   if (t === 'dev') { loadSsids(); loadNetworks(); loadVehicles(); loadDevices(); }
   if (t === 'ent') loadEntities();
+  if (t === 'map') loadMap();
 }
 $('#tab-dash').onclick = () => setTab('dash');
 $('#tab-dev').onclick = () => setTab('dev');
 $('#tab-ent').onclick = () => setTab('ent');
+
+/* ---------- sensor map ---------- */
+let mapData = null, mapSel = null, mapPlacing = null, mapDrag = null, mapShown = 0;
+const stage = $('#map-stage'), mapImg = $('#map-img'), SVGNS = 'http://www.w3.org/2000/svg';
+const mapSensor = id => mapData && mapData.sensors.find(s => s.entity === id);
+const clamp01 = v => Math.min(1, Math.max(0, v));
+function mapPoint(ev) {
+  const r = stage.getBoundingClientRect();
+  return { x: clamp01((ev.clientX - r.left) / r.width), y: clamp01((ev.clientY - r.top) / r.height) };
+}
+async function mapPost(path, data) {
+  try { await post(path, data); $('#map-msg').textContent = ''; }
+  catch (e) { $('#map-msg').textContent = 'Not saved. Check the values.'; }
+  await loadMap();
+}
+async function loadMap() {
+  if (mapDrag) return;
+  try { mapData = await api('/api/map'); } catch (e) { setOnline(false); return; }
+  setOnline(true);
+  if (mapDrag) return;   // a drag began while the request was in flight
+  if (mapData.image !== mapShown) {
+    mapShown = mapData.image;
+    if (mapShown) mapImg.src = '/api/map/image?v=' + mapShown;
+    mapImg.classList.toggle('hidden', !mapShown);
+    stage.classList.toggle('blank', !mapShown);
+  }
+  renderMap();
+}
+function renderMap() {
+  const now = mapData.now;
+  stage.querySelectorAll('.pin').forEach(p => p.remove());
+  const free = $('#map-unplaced');
+  free.textContent = '';
+  if (!mapData.sensors.length) free.appendChild(el('span', 'dim', 'No motion or door sensors yet. They appear once listed under [homeassistant] entities.'));
+  for (const s of mapData.sensors) {
+    if (s.x === null) {
+      const b = el('button', 'btn', 'Place ' + s.label);
+      b.setAttribute('aria-pressed', mapPlacing === s.entity);
+      b.onclick = () => { mapPlacing = mapPlacing === s.entity ? null : s.entity; renderMap(); $('#map-msg').textContent = mapPlacing ? 'Tap the map where it sits.' : ''; };
+      free.appendChild(b);
+      continue;
+    }
+    const cls = s.state === 'on' ? ' on' : s.state === 'unknown' ? ' unknown' : (s.last_on && now - s.last_on <= 120) ? ' recent' : '';
+    const pin = el('button', 'pin' + cls + (mapSel === s.entity ? ' sel' : ''));
+    pin.style.left = (s.x * 100) + '%'; pin.style.top = (s.y * 100) + '%';
+    pin.title = s.label + (s.zone ? ' (' + s.zone + ')' : '') + ': ' + s.state + (s.last_on ? ', last ' + ago(s.last_on) : '');
+    pin.appendChild(el('i')); pin.appendChild(el('span', null, s.label));
+    pin.onpointerdown = ev => { ev.preventDefault(); ev.stopPropagation(); pin.setPointerCapture(ev.pointerId); mapDrag = { id: s.entity, x: ev.clientX, y: ev.clientY, moved: false }; };
+    pin.onpointermove = ev => {
+      if (!mapDrag || mapDrag.id !== s.entity) return;
+      if (Math.hypot(ev.clientX - mapDrag.x, ev.clientY - mapDrag.y) > 4) mapDrag.moved = true;
+      if (mapDrag.moved) { const p = mapPoint(ev); pin.style.left = (p.x * 100) + '%'; pin.style.top = (p.y * 100) + '%'; }
+    };
+    pin.onpointerup = ev => {
+      const d = mapDrag; mapDrag = null;
+      if (!d) return;
+      if (d.moved) mapPost('/api/map/sensor', Object.assign({ entity: s.entity }, mapPoint(ev)));
+      else selectPin(s.entity);
+    };
+    pin.onpointercancel = () => { mapDrag = null; };
+    pin.onclick = ev => { ev.stopPropagation(); if (ev.detail === 0) selectPin(s.entity); };
+    stage.appendChild(pin);
+  }
+  drawTrail();
+  renderPaths();
+}
+function selectPin(id) {
+  mapSel = id;
+  const s = mapSensor(id);
+  $('#map-edit').classList.toggle('hidden', !s);
+  if (s) { $('#me-title').textContent = s.label; $('#me-zone').value = s.zone || ''; $('#me-alert').value = s.alert; }
+  renderMap();
+}
+function drawTrail() {
+  const svg = $('#map-svg'), r = stage.getBoundingClientRect();
+  svg.textContent = '';
+  const ev = mapData.events.filter(e => { const s = mapSensor(e.entity); return s && s.x !== null; });
+  for (let i = 1; i < ev.length; i++) {
+    const a = mapSensor(ev[i - 1].entity), b = mapSensor(ev[i].entity);
+    const gap = ev[i].ts - ev[i - 1].ts, age = mapData.now - ev[i].ts;
+    if (a === b || gap <= 0 || gap > 120 || age > 600) continue;
+    const x1 = a.x * r.width, y1 = a.y * r.height, x2 = b.x * r.width, y2 = b.y * r.height;
+    const g = document.createElementNS(SVGNS, 'g');
+    g.setAttribute('opacity', Math.max(0.2, 1 - age / 600));
+    const line = document.createElementNS(SVGNS, 'line');
+    for (const [k, v] of Object.entries({ x1, y1, x2, y2, stroke: '#ffb020', 'stroke-width': 3 })) line.setAttribute(k, v);
+    const head = document.createElementNS(SVGNS, 'path');
+    head.setAttribute('d', 'M-8,-6 L6,0 L-8,6 Z');
+    head.setAttribute('fill', '#ffb020');
+    head.setAttribute('transform', 'translate(' + (x1 + x2) / 2 + ',' + (y1 + y2) / 2 + ') rotate(' + Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI + ')');
+    g.appendChild(line); g.appendChild(head); svg.appendChild(g);
+  }
+}
+function renderPaths() {
+  const name = id => { const s = mapSensor(id); return s ? s.label : id; };
+  const list = $('#path-list');
+  list.textContent = '';
+  for (const p of mapData.paths) {
+    const row = el('div', 'mem');
+    row.appendChild(el('strong', null, p.name));
+    row.appendChild(el('span', 'dim', name(p.first) + ' then ' + name(p.second) + ' within ' + p.within + ' s, ' + (p.alert === 'armed' ? 'home and away' : 'away only')));
+    const del = el('button', 'btn danger', 'Delete');
+    del.onclick = () => mapPost('/api/map/path/delete', { id: p.id });
+    row.appendChild(del);
+    list.appendChild(row);
+  }
+  const ids = mapData.sensors.map(s => s.entity).join();
+  for (const [sel, pick] of [[$('#path-first'), 0], [$('#path-second'), 1]]) {
+    if (sel.dataset.ids === ids) continue;   // rebuilding would close an open list
+    sel.dataset.ids = ids;
+    sel.textContent = '';
+    for (const s of mapData.sensors) { const o = el('option', null, s.label); o.value = s.entity; sel.appendChild(o); }
+    if (mapData.sensors[pick]) sel.value = mapData.sensors[pick].entity;
+  }
+}
+stage.addEventListener('click', ev => {
+  if (!mapPlacing) return;
+  const id = mapPlacing; mapPlacing = null;
+  mapPost('/api/map/sensor', Object.assign({ entity: id }, mapPoint(ev)));
+});
+$('#map-file').onchange = async ev => {
+  const file = ev.target.files[0];
+  ev.target.value = '';
+  if (!file) return;
+  try {
+    await api('/api/map/image', { method: 'POST', headers: { 'Content-Type': file.type, 'X-Requested-With': 'tripline' }, body: file });
+    $('#map-msg').textContent = '';
+  } catch (e) { $('#map-msg').textContent = 'Upload failed. Use a PNG or JPEG under 8 MB.'; }
+  await loadMap();
+};
+$('#me-save').onclick = () => mapPost('/api/map/sensor', { entity: mapSel, zone: $('#me-zone').value, alert: $('#me-alert').value });
+$('#me-zoneall').onclick = async () => {
+  const zone = $('#me-zone').value.trim(), alert = $('#me-alert').value;
+  if (!zone) { $('#map-msg').textContent = 'Give the sensor a zone first.'; return; }
+  await mapPost('/api/map/sensor', { entity: mapSel, zone, alert });
+  await mapPost('/api/map/zone', { zone, alert });
+};
+$('#me-remove').onclick = async () => {
+  const id = mapSel; mapSel = null; $('#map-edit').classList.add('hidden');
+  await mapPost('/api/map/sensor', { entity: id, x: null, y: null });
+};
+$('#path-add').onclick = async () => {
+  await mapPost('/api/map/path', { name: $('#path-name').value, first: $('#path-first').value, second: $('#path-second').value,
+    within: $('#path-within').value, alert: $('#path-alert').value });
+  if (!$('#map-msg').textContent) $('#path-name').value = '';
+};
+$('#tab-map').onclick = () => setTab('map');
+new ResizeObserver(() => { if (tab === 'map' && mapData) drawTrail(); }).observe(stage);
+setInterval(() => { if (!document.hidden && tab === 'map') loadMap(); }, 3000);
 
 /* ---------- radar ---------- */
 const canvas = $('#radar'), ctx = canvas.getContext('2d');

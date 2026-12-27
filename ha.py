@@ -9,7 +9,9 @@ unknown and the Sensors indicator turns red. Tripline's own detection keeps work
 
 Alerts
   always    leak, smoke, gas and carbon-monoxide sensors alert in every mode, guest window included
-  away      door, window, garage, motion and occupancy sensors alert in away mode only
+  away      door, window, garage, motion and occupancy sensors alert in away mode only,
+            unless the Map tab says otherwise for that sensor
+  sequences "A then B" rules from the Map tab, in away mode or in home and away
   freeze    temperature sensors named in freeze_entities alert at or below freeze_f
   offline   a sensor unknown for offline_minutes alerts once, so silence is not mistaken for calm
 Entities that are not listed under [homeassistant] entities are never read or stored.
@@ -21,7 +23,9 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
 
+import sensormap
 import watcher
 from watcher import log, meta_get, meta_set, notify
 
@@ -111,6 +115,15 @@ def to_f(value, unit):
     return value * 9 / 5 + 32 if unit.upper().replace("°", "") == "C" else value
 
 
+def changed_at(s, now):
+    """When Home Assistant says the state changed, so two changes in one poll keep their order."""
+    try:
+        ts = datetime.fromisoformat(str(s.get("last_changed")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return now
+    return int(ts) if now - 3600 <= ts <= now + 30 else now   # small clock skew is fine
+
+
 def process(cfg, db, st, states, now, alerted):
     """Store one successful poll and send alerts. Returns the list of alert titles sent."""
     mode = meta_get(db, "mode", "learning")
@@ -121,7 +134,7 @@ def process(cfg, db, st, states, now, alerted):
         notify(cfg, db, title, label, priority, tags)
         sent.append(title)
 
-    seen = set()
+    seen, turned_on = set(), {}
     for s in selected(states, st["entities"]):
         eid = str(s["entity_id"]).lower()
         seen.add(eid)
@@ -144,14 +157,22 @@ def process(cfg, db, st, states, now, alerted):
 
         changed = prev is None or state != prev
         if changed and prev is not None and num is None:
-            db.execute("INSERT INTO sensor_events(ts,entity,state,prev) VALUES(?,?,?,?)", (now, eid, state, prev))
+            at = changed_at(s, now)
+            db.execute("INSERT INTO sensor_events(ts,entity,state,prev) VALUES(?,?,?,?)", (at, eid, state, prev))
+            if state == "on" and prev == "off":
+                turned_on[eid] = at
 
         if state == "on" and (changed or prev is None):
-            if kind in st["always"]:
+            if kind in st["always"]:   # safety sensors cannot be silenced from the map
                 alert(WORDS.get(kind, "Alarm"), label, "urgent" if kind in URGENT else "high", "rotating_light")
-            elif kind in st["away"] and mode == "away" and not quiet and now - alerted.get(eid, 0) > AWAY_COOLDOWN:
-                alerted[eid] = now
-                alert(WORDS.get(kind, "Activity") + " while away", label, "high", "door")
+            else:
+                setting = sensormap.sensor_alert(db, eid)
+                if setting == "default":
+                    setting = "away" if kind in st["away"] else "never"
+                if sensormap.should_alert(setting, mode, quiet) and now - alerted.get(eid, 0) > AWAY_COOLDOWN:
+                    alerted[eid] = now
+                    suffix = " while away" if mode == "away" else ""
+                    alert(WORDS.get(kind, "Activity") + suffix, label, "high", "door")
 
         if num is not None and st["freeze_f"] is not None and kind == "temperature" \
                 and any(fnmatch.fnmatchcase(eid, p) for p in st["freeze_entities"]):
@@ -168,6 +189,14 @@ def process(cfg, db, st, states, now, alerted):
             "unit=excluded.unit, changed=CASE WHEN sensors.state=excluded.state THEN sensors.changed ELSE excluded.changed END, "
             "seen=excluded.seen, bad_since=excluded.bad_since, flags=excluded.flags",
             (eid, label, kind, state, unit, now, now, bad, ",".join(sorted(flags))))
+
+    # Sequences are checked after the loop, once every change from this poll is recorded.
+    for pid, name, first, second, setting in sensormap.completed_paths(db, turned_on):
+        key = "path:%d" % pid
+        if sensormap.should_alert(setting, mode, quiet) and now - alerted.get(key, 0) > sensormap.PATH_COOLDOWN:
+            alerted[key] = now
+            names = dict(db.execute("SELECT entity, label FROM sensors WHERE entity IN (?,?)", (first, second)))
+            alert(name, "%s, then %s" % (names.get(first, first), names.get(second, second)), "high", "footprints")
 
     # An entity that vanished from Home Assistant (or from the allowlist) is unknown, not "as it was".
     for eid, label, state, bad, flags in db.execute(

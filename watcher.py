@@ -82,6 +82,10 @@ CREATE TABLE IF NOT EXISTS sensors (
     changed INTEGER, seen INTEGER, bad_since INTEGER, flags TEXT);
 CREATE TABLE IF NOT EXISTS sensor_events (ts INTEGER, entity TEXT, state TEXT, prev TEXT);
 CREATE INDEX IF NOT EXISTS ix_sensor_events_ts ON sensor_events(ts);
+CREATE TABLE IF NOT EXISTS map_sensors (
+    entity TEXT PRIMARY KEY, x REAL, y REAL, zone TEXT, alert TEXT);
+CREATE TABLE IF NOT EXISTS sensor_paths (
+    id INTEGER PRIMARY KEY, name TEXT, first TEXT, second TEXT, within INTEGER, alert TEXT);
 """
 
 

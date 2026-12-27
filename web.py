@@ -19,9 +19,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import identity  # noqa: E402
 import insight  # noqa: E402
+import sensormap  # noqa: E402
 import watcher  # noqa: E402
 
 app = Flask(__name__)
+MAX_IMAGE = 8 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = MAX_IMAGE
 MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 _cfg = None
 
@@ -222,6 +225,138 @@ def api_sensors():
         "SELECT e.ts, e.entity, COALESCE(s.label, e.entity) AS label, e.state, e.prev "
         "FROM sensor_events e LEFT JOIN sensors s ON s.entity=e.entity ORDER BY e.ts DESC LIMIT 50")]
     return jsonify({"now": now, "reachable": not down, "sensors": rows, "events": ev})
+
+
+# ---------- sensor map ----------
+
+def map_image_path():
+    return os.path.join(os.path.dirname(os.path.abspath(cfg().get("detect", "db_path"))), "map-image")
+
+
+def image_type(data):
+    """PNG or JPEG by content. Nothing else is stored or served (SVG can carry script)."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    return None
+
+
+@app.get("/api/map")
+def api_map():
+    db, now = get_db(), int(time.time())
+    down = bool(watcher.meta_get(db, "ha_fail"))
+    rows = db.execute(
+        "SELECT s.entity, s.label, s.kind, s.state, m.x, m.y, m.zone, COALESCE(m.alert,'default') AS alert, "
+        "(SELECT MAX(ts) FROM sensor_events e WHERE e.entity=s.entity AND e.state='on') AS last_on "
+        "FROM sensors s LEFT JOIN map_sensors m ON m.entity=s.entity "
+        "WHERE s.entity LIKE 'binary_sensor.%' ORDER BY s.label").fetchall()
+    sensors = [dict(r, state="unknown" if down else r["state"]) for r in rows]
+    events = [dict(r) for r in db.execute(
+        "SELECT ts, entity FROM sensor_events WHERE state='on' AND ts>=? ORDER BY ts, rowid LIMIT 200",
+        (now - 600,))]
+    paths = [dict(r) for r in db.execute("SELECT id,name,first,second,within,alert FROM sensor_paths ORDER BY id")]
+    try:
+        version = int(os.path.getmtime(map_image_path()) * 1000)
+    except OSError:
+        version = 0
+    return jsonify({"now": now, "reachable": not down, "image": version,
+                    "sensors": sensors, "events": events, "paths": paths})
+
+
+@app.get("/api/map/image")
+def api_map_image():
+    try:
+        with open(map_image_path(), "rb") as f:
+            data = f.read()
+    except OSError:
+        return jsonify({"error": "no map image"}), 404
+    return Response(data, mimetype=image_type(data) or "application/octet-stream")
+
+
+@app.post("/api/map/image")
+def api_map_image_set():
+    data = request.get_data()
+    if not image_type(data):
+        return jsonify({"error": "the map must be a PNG or JPEG"}), 400
+    path = map_image_path()
+    with open(path + ".new", "wb") as f:
+        f.write(data)
+    os.replace(path + ".new", path)
+    return jsonify({"ok": True})
+
+
+def _known_sensor(db, entity):
+    return db.execute("SELECT 1 FROM sensors WHERE entity=?", (entity,)).fetchone() is not None
+
+
+@app.post("/api/map/sensor")
+def api_map_sensor():
+    """Set any of position, zone and alert for one sensor; keys left out are kept."""
+    b, db = body(), get_db()
+    entity = str(b.get("entity", ""))
+    if not _known_sensor(db, entity):
+        return jsonify({"error": "unknown sensor"}), 404
+    row = db.execute("SELECT x,y,zone,alert FROM map_sensors WHERE entity=?", (entity,)).fetchone()
+    x, y, zone, alert = tuple(row) if row else (None, None, None, "default")
+    if "x" in b or "y" in b:
+        x, y = b.get("x"), b.get("y")
+        if x is not None or y is not None:
+            try:
+                x, y = float(x), float(y)
+            except (TypeError, ValueError):
+                return jsonify({"error": "x and y must both be numbers"}), 400
+            if not (0 <= x <= 1 and 0 <= y <= 1):
+                return jsonify({"error": "x and y run from 0 to 1"}), 400
+    if "zone" in b:
+        zone = str(b.get("zone") or "").strip()[:40] or None
+    if "alert" in b:
+        alert = b.get("alert")
+        if alert not in sensormap.SENSOR_ALERTS:
+            return jsonify({"error": "bad alert setting"}), 400
+    db.execute("INSERT OR REPLACE INTO map_sensors(entity,x,y,zone,alert) VALUES(?,?,?,?,?)",
+               (entity, x, y, zone, alert))
+    db.commit()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/map/zone")
+def api_map_zone():
+    b, db = body(), get_db()
+    zone, alert = str(b.get("zone") or "").strip(), b.get("alert")
+    if not zone or alert not in sensormap.SENSOR_ALERTS:
+        return jsonify({"error": "zone and a valid alert setting are required"}), 400
+    n = db.execute("UPDATE map_sensors SET alert=? WHERE zone=?", (alert, zone)).rowcount
+    db.commit()
+    return jsonify({"ok": True, "count": n})
+
+
+@app.post("/api/map/path")
+def api_map_path():
+    b, db = body(), get_db()
+    name = str(b.get("name") or "").strip()[:40]
+    first, second = str(b.get("first", "")), str(b.get("second", ""))
+    alert = b.get("alert", "away")
+    try:
+        within = int(b.get("within", 120))
+    except (TypeError, ValueError):
+        within = 0
+    if not name or first == second or not _known_sensor(db, first) or not _known_sensor(db, second):
+        return jsonify({"error": "give a name and two different sensors"}), 400
+    if not 1 <= within <= sensormap.MAX_WITHIN or alert not in sensormap.PATH_ALERTS:
+        return jsonify({"error": "bad time window or alert setting"}), 400
+    db.execute("INSERT INTO sensor_paths(name,first,second,within,alert) VALUES(?,?,?,?,?)",
+               (name, first, second, within, alert))
+    db.commit()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/map/path/delete")
+def api_map_path_del():
+    db = get_db()
+    db.execute("DELETE FROM sensor_paths WHERE id=?", (str(body().get("id", "")),))
+    db.commit()
+    return jsonify({"ok": True})
 
 
 @app.get("/api/activity")
