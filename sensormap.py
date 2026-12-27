@@ -28,6 +28,12 @@ def sensor_alert(db, entity):
     return row[0] if row and row[0] in SENSOR_ALERTS else "default"
 
 
+def sensor_name(db, entity):
+    """The name given to this sensor in the UI, or None to use Home Assistant's."""
+    row = db.execute("SELECT name FROM map_sensors WHERE entity=?", (entity,)).fetchone()
+    return row[0] if row else None
+
+
 def offline_ok(db, entity):
     row = db.execute("SELECT offline_ok FROM map_sensors WHERE entity=?", (entity,)).fetchone()
     return bool(row and row[0])

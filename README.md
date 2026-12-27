@@ -476,7 +476,8 @@ the **Sensors** indicator turns red; Wi-Fi, Bluetooth and SDR detection carry on
 
 An `image.*` entity listed under `entities`, such as a camera integration's latest photo, counts as a motion
 sensor that trips each time its picture changes. It can be placed on the map and given alerts and sequences
-like any other. The trip is dated when the picture reaches Tripline, which for a cellular camera can be minutes
+like any other. Its edit panel on the Map tab has a **Name** field, for any sensor, used in place of
+Home Assistant's name on the map and in alerts. The trip is dated when the picture reaches Tripline, which for a cellular camera can be minutes
 after it was taken, so *match new devices* is unreliable for those: untick it.
 
 ### Sensor map

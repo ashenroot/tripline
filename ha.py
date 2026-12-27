@@ -186,7 +186,7 @@ def process(cfg, db, st, states, now, alerted):
             s = as_pulse(db, eid, s)
         attrs = s.get("attributes") or {}
         kind = str(attrs.get("device_class") or eid.split(".")[0])[:40]
-        state, label = norm_state(s.get("state")), label_of(s)
+        state, label = norm_state(s.get("state")), sensormap.sensor_name(db, eid) or label_of(s)
         num = number(state, attrs) if eid.startswith("sensor.") else None
         unit = str(attrs.get("unit_of_measurement") or "")[:12]
         row = db.execute("SELECT state, flags, bad_since FROM sensors WHERE entity=?", (eid,)).fetchone()

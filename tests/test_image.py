@@ -39,6 +39,16 @@ class Images(Base):
     def test_camera_is_listed_on_the_map(self):
         self.assertIn(CAM, [s["entity"] for s in self.c.get("/api/map").get_json()["sensors"]])
 
+    def test_name_from_the_ui_is_used_and_survives_polling(self):
+        self.c.post("/api/map/sensor", json={"entity": CAM, "name": "Front gate"}, headers={"X-Requested-With": "tripline"})
+        self.c.post("/api/map/sensor", json={"entity": CAM, "zone": "Drive"}, headers={"X-Requested-With": "tripline"})
+        self.run_at(1000, T2)
+        self.assertEqual(self.sent, [("Motion while away", "Front gate")])
+        self.c.post("/api/map/sensor", json={"entity": CAM, "name": ""}, headers={"X-Requested-With": "tripline"})
+        self.run_at(1015, T2)
+        row = self.db.execute("SELECT label FROM sensors WHERE entity=?", (CAM,)).fetchone()
+        self.assertEqual(row[0], "Gate")
+
 
 if __name__ == "__main__":
     unittest.main()

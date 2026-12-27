@@ -346,6 +346,7 @@ dialog input,dialog select{width:100%;margin-top:4px}
   <div id="map-edit" class="ecard hidden">
     <h3 id="me-title"></h3>
     <div class="row">
+      <input type="text" id="me-name" placeholder="Name" aria-label="Name" maxlength="40">
       <input type="text" id="me-zone" placeholder="Zone" aria-label="Zone" maxlength="40">
       <select id="me-alert" aria-label="Motion or door alerts">
         <option value="default">Alert: default (away only)</option>
@@ -565,6 +566,7 @@ function renderMap() {
     pin.onclick = ev => { ev.stopPropagation(); if (ev.detail === 0) selectPin(s.entity); };
     stage.appendChild(pin);
   }
+  if (mapSel && mapSensor(mapSel)) $('#me-title').textContent = mapSensor(mapSel).label;   // follows a rename
   drawTrail();
   renderMatches();
   renderPaths();
@@ -573,7 +575,7 @@ function selectPin(id) {
   mapSel = id;
   const s = mapSensor(id);
   $('#map-edit').classList.toggle('hidden', !s);
-  if (s) { $('#me-title').textContent = s.label; $('#me-zone').value = s.zone || ''; $('#me-alert').value = s.alert; $('#me-offline').checked = !!s.offline_ok; $('#me-match').checked = !s.no_match; }
+  if (s) { $('#me-title').textContent = s.label; $('#me-name').value = s.name || ''; $('#me-zone').value = s.zone || ''; $('#me-alert').value = s.alert; $('#me-offline').checked = !!s.offline_ok; $('#me-match').checked = !s.no_match; }
   renderMap();
 }
 function drawTrail() {
@@ -645,7 +647,7 @@ $('#map-file').onchange = async ev => {
   } catch (e) { $('#map-msg').textContent = 'Upload failed. Use a PNG or JPEG under 8 MB.'; }
   await loadMap();
 };
-$('#me-save').onclick = () => mapPost('/api/map/sensor', { entity: mapSel, zone: $('#me-zone').value, alert: $('#me-alert').value, offline_ok: $('#me-offline').checked, no_match: !$('#me-match').checked });
+$('#me-save').onclick = () => mapPost('/api/map/sensor', { entity: mapSel, name: $('#me-name').value, zone: $('#me-zone').value, alert: $('#me-alert').value, offline_ok: $('#me-offline').checked, no_match: !$('#me-match').checked });
 $('#me-zoneall').onclick = async () => {
   const zone = $('#me-zone').value.trim(), alert = $('#me-alert').value;
   if (!zone) { $('#map-msg').textContent = 'Give the sensor a zone first.'; return; }

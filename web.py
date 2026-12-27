@@ -247,7 +247,7 @@ def api_map():
     db, now = get_db(), int(time.time())
     down = bool(watcher.meta_get(db, "ha_fail"))
     rows = db.execute(
-        "SELECT s.entity, s.label, s.kind, s.state, m.x, m.y, m.zone, COALESCE(m.alert,'default') AS alert, "
+        "SELECT s.entity, s.label, m.name, s.kind, s.state, m.x, m.y, m.zone, COALESCE(m.alert,'default') AS alert, "
         "COALESCE(m.offline_ok,0) AS offline_ok, COALESCE(m.no_match,0) AS no_match, "
         "(SELECT MAX(ts) FROM sensor_events e WHERE e.entity=s.entity AND e.state='on') AS last_on "
         "FROM sensors s LEFT JOIN map_sensors m ON m.entity=s.entity "
@@ -296,13 +296,17 @@ def _known_sensor(db, entity):
 
 @app.post("/api/map/sensor")
 def api_map_sensor():
-    """Set any of position, zone, alert, offline_ok and no_match for one sensor; keys left out are kept."""
+    """Set any of position, name, zone, alert, offline_ok and no_match for one sensor; keys left out are kept."""
     b, db = body(), get_db()
     entity = str(b.get("entity", ""))
     if not _known_sensor(db, entity):
         return jsonify({"error": "unknown sensor"}), 404
-    row = db.execute("SELECT x,y,zone,alert,offline_ok,no_match FROM map_sensors WHERE entity=?", (entity,)).fetchone()
-    x, y, zone, alert, offline_ok, no_match = tuple(row) if row else (None, None, None, "default", 0, 0)
+    row = db.execute("SELECT x,y,zone,alert,offline_ok,no_match,name FROM map_sensors WHERE entity=?", (entity,)).fetchone()
+    x, y, zone, alert, offline_ok, no_match, name = tuple(row) if row else (None, None, None, "default", 0, 0, None)
+    if "name" in b:
+        name = str(b.get("name") or "").strip()[:40] or None
+        if name:   # shown at once; clearing it brings Home Assistant's name back on the next poll
+            db.execute("UPDATE sensors SET label=? WHERE entity=?", (name, entity))
     if "x" in b or "y" in b:
         x, y = b.get("x"), b.get("y")
         if x is not None or y is not None:
@@ -322,8 +326,8 @@ def api_map_sensor():
         offline_ok = 1 if b.get("offline_ok") is True else 0
     if "no_match" in b:
         no_match = 1 if b.get("no_match") is True else 0
-    db.execute("INSERT OR REPLACE INTO map_sensors(entity,x,y,zone,alert,offline_ok,no_match) VALUES(?,?,?,?,?,?,?)",
-               (entity, x, y, zone, alert, offline_ok, no_match))
+    db.execute("INSERT OR REPLACE INTO map_sensors(entity,x,y,zone,alert,offline_ok,no_match,name) VALUES(?,?,?,?,?,?,?,?)",
+               (entity, x, y, zone, alert, offline_ok, no_match, name))
     db.commit()
     return jsonify({"ok": True})
 
